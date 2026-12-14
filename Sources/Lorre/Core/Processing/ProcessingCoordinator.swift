@@ -56,72 +56,78 @@ actor ProcessingCoordinator {
             try RecordingRecovery.restoreAudioIfNeeded(for: session, in: sessionDir)
             let audioURL = try SafeSessionFileResolver.fileURL(named: session.audioFileName, in: sessionDir)
 
-            try await updateSession(&session, status: .processing, phase: .transcribing, label: "Transcribing audio", fraction: 0.3)
-            await onProgress(ProcessingUpdate(phase: .transcribing, label: "Transcribing audio", fraction: 0.3))
-            let transcription = try await transcriptionService.transcribe(
-                url: audioURL,
-                sessionTitle: session.displayTitle,
-                source: session.recordingSource
-            )
-            try Task.checkCancellation()
-
-            if enableDiarization {
-                try await updateSession(
-                    &session,
-                    status: .processing,
-                    phase: .assembling,
-                    label: "Saving draft transcript",
-                    fraction: 0.52
-                )
-                await onProgress(ProcessingUpdate(phase: .assembling, label: "Saving draft transcript", fraction: 0.52))
-
-                let draftTranscript = TranscriptTextNormalizationSupport.normalize(
-                    TranscriptAssembler.assemble(
-                        sessionId: sessionId,
-                        transcription: transcription,
-                        diarization: nil
+            let audioCache = ProcessingAudioCache(audioURL: audioURL)
+            let (transcription, diarization): (TranscriptionResult, DiarizationResult?) =
+                try await ProcessingAudioContext.$current.withValue(audioCache) {
+                    try await updateSession(&session, status: .processing, phase: .transcribing, label: "Transcribing audio", fraction: 0.3)
+                    await onProgress(ProcessingUpdate(phase: .transcribing, label: "Transcribing audio", fraction: 0.3))
+                    let transcription = try await transcriptionService.transcribe(
+                        url: audioURL,
+                        sessionTitle: session.displayTitle,
+                        source: session.recordingSource
                     )
-                )
-                try await store.saveTranscript(draftTranscript)
-                session = try await store.updateSession(id: session.id) { session in
-                    session.transcriptFileName = "transcript.json"
-                    session.updatedAt = Date()
-                }
-                try Task.checkCancellation()
+                    try Task.checkCancellation()
 
-                try await updateSession(
-                    &session,
-                    status: .processing,
-                    phase: .diarizing,
-                    label: "Draft transcript ready • assigning speakers",
-                    fraction: 0.58
-                )
-                await onProgress(
-                    ProcessingUpdate(
-                        phase: .diarizing,
-                        label: "Draft transcript ready • assigning speakers",
-                        fraction: 0.58
-                    )
-                )
-            }
+                    if enableDiarization {
+                        try await updateSession(
+                            &session,
+                            status: .processing,
+                            phase: .assembling,
+                            label: "Saving draft transcript",
+                            fraction: 0.52
+                        )
+                        await onProgress(ProcessingUpdate(phase: .assembling, label: "Saving draft transcript", fraction: 0.52))
 
-            let diarization: DiarizationResult?
-            if enableDiarization {
-                try await updateSession(&session, status: .processing, phase: .diarizing, label: "Assigning speakers", fraction: 0.6)
-                await onProgress(ProcessingUpdate(phase: .diarizing, label: "Assigning speakers", fraction: 0.6))
-                diarization = try await diarizationService.diarize(
-                    url: audioURL,
-                    expectedDurationSeconds: session.durationSeconds,
-                    expectedSpeakers: diarizationExpectedSpeakers,
-                    onProgress: { update in
-                        await onProgress(self.scale(update, into: 0.60...0.80))
+                        let draftTranscript = TranscriptTextNormalizationSupport.normalize(
+                            TranscriptAssembler.assemble(
+                                sessionId: sessionId,
+                                transcription: transcription,
+                                diarization: nil
+                            )
+                        )
+                        try await store.saveTranscript(draftTranscript)
+                        session = try await store.updateSession(id: session.id) { session in
+                            session.transcriptFileName = "transcript.json"
+                            session.updatedAt = Date()
+                        }
+                        try Task.checkCancellation()
+
+                        try await updateSession(
+                            &session,
+                            status: .processing,
+                            phase: .diarizing,
+                            label: "Draft transcript ready • assigning speakers",
+                            fraction: 0.58
+                        )
+                        await onProgress(
+                            ProcessingUpdate(
+                                phase: .diarizing,
+                                label: "Draft transcript ready • assigning speakers",
+                                fraction: 0.58
+                            )
+                        )
                     }
-                )
-            } else {
-                try await updateSession(&session, status: .processing, phase: .diarizing, label: "Skipping speaker diarization", fraction: 0.6)
-                await onProgress(ProcessingUpdate(phase: .diarizing, label: "Skipping speaker diarization", fraction: 0.6))
-                diarization = nil
-            }
+
+                    let diarization: DiarizationResult?
+                    if enableDiarization {
+                        try await updateSession(&session, status: .processing, phase: .diarizing, label: "Assigning speakers", fraction: 0.6)
+                        await onProgress(ProcessingUpdate(phase: .diarizing, label: "Assigning speakers", fraction: 0.6))
+                        diarization = try await diarizationService.diarize(
+                            url: audioURL,
+                            expectedDurationSeconds: session.durationSeconds,
+                            expectedSpeakers: diarizationExpectedSpeakers,
+                            onProgress: { update in
+                                await onProgress(self.scale(update, into: 0.60...0.80))
+                            }
+                        )
+                    } else {
+                        try await updateSession(&session, status: .processing, phase: .diarizing, label: "Skipping speaker diarization", fraction: 0.6)
+                        await onProgress(ProcessingUpdate(phase: .diarizing, label: "Skipping speaker diarization", fraction: 0.6))
+                        diarization = nil
+                    }
+
+                    return (transcription, diarization)
+                }
             try Task.checkCancellation()
             let adjustedDiarization = diarization?.applyingSpeakerCountHint(diarizationExpectedSpeakers)
 

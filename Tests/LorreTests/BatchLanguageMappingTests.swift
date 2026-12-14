@@ -36,5 +36,35 @@ struct BatchLanguageMappingTests {
         XCTAssertEqual(FluidAudioTranscriptionService.asrModelVersion(for: .parakeetV3WithCohereQualityPass), .v3)
         XCTAssertEqual(FluidAudioTranscriptionService.asrModelVersion(for: .parakeetUltra), .ultra)
     }
+
+    @Test
+    func testDecodeTimeCustomVocabularyAppliesToV3FamilyModesOnly() {
+        let config = VocabularyBoostingConfiguration(
+            isEnabled: true,
+            simpleFormatTerms: "Scholtes: scholtis, scholte\nFluidAudio"
+        )
+
+        for mode in [BatchTranscriptionMode.parakeetV3, .parakeetUltra, .parakeetV3WithCohereQualityPass] {
+            let terms = FluidAudioTranscriptionService.decodeTimeCustomVocabularyTerms(for: config, mode: mode)
+            XCTAssertEqual(terms.count, 2)
+            XCTAssertEqual(terms[0].text, "Scholtes")
+            XCTAssertEqual(terms[0].aliases, ["scholtis", "scholte"])
+            XCTAssertEqual(terms[1].text, "FluidAudio")
+            XCTAssertNil(terms[1].aliases)
+        }
+
+        XCTAssertTrue(
+            FluidAudioTranscriptionService.decodeTimeCustomVocabularyTerms(
+                for: config,
+                mode: .parakeetV2English
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            FluidAudioTranscriptionService.decodeTimeCustomVocabularyTerms(
+                for: VocabularyBoostingConfiguration(isEnabled: false, simpleFormatTerms: "Scholtes"),
+                mode: .parakeetUltra
+            ).isEmpty
+        )
+    }
 }
 #endif

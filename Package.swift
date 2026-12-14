@@ -14,7 +14,7 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/FluidInference/FluidAudio.git",
-            exact: "0.18.2",
+            exact: "0.18.7",
             traits: ["Diarizer", "NemoTextProcessing"]
         )
     ],

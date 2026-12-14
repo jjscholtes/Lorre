@@ -9,35 +9,6 @@ import Foundation
 #endif
 
 #if canImport(AVFoundation) && canImport(FluidAudio)
-private final class LiveSerialProgressDispatcher: @unchecked Sendable {
-    private let lock = NSLock()
-    private var tail: Task<Void, Never>?
-
-    func submit(
-        _ update: ProcessingUpdate,
-        to onProgress: @escaping @Sendable (ProcessingUpdate) async -> Void
-    ) {
-        lock.lock()
-        let previous = tail
-        let task = Task {
-            await previous?.value
-            await onProgress(update)
-        }
-        tail = task
-        lock.unlock()
-    }
-
-    func drain() async {
-        await currentTail()?.value
-    }
-
-    private func currentTail() -> Task<Void, Never>? {
-        lock.lock()
-        defer { lock.unlock() }
-        return tail
-    }
-}
-
 final class LiveTranscriptionPCMBufferBox: @unchecked Sendable {
     let buffer: AVAudioPCMBuffer
 
@@ -398,9 +369,9 @@ actor FluidAudioLiveStreamingRecognizer {
                 )
             }
 
-            let progressDispatcher = LiveSerialProgressDispatcher()
+            let progressDispatcher = SerialProgressDispatcher(onProgress: onProgress)
             let manager = try await makeStreamingManager(for: selectedPreset) { progress in
-                guard let onProgress else { return }
+                guard onProgress != nil else { return }
                 let update = FluidAudioProgressSupport.makeUpdate(
                     phase: .preparing,
                     component: .livePreview,
@@ -408,7 +379,7 @@ actor FluidAudioLiveStreamingRecognizer {
                     progress: progress
                 )
                 let scaled = FluidAudioProgressSupport.scale(update, into: 0.0...0.52)
-                progressDispatcher.submit(scaled, to: onProgress)
+                progressDispatcher.submit(scaled)
             }
             await progressDispatcher.drain()
             try Task.checkCancellation()
@@ -429,10 +400,10 @@ actor FluidAudioLiveStreamingRecognizer {
                     )
                 )
             }
-            let progressDispatcher = LiveSerialProgressDispatcher()
+            let progressDispatcher = SerialProgressDispatcher(onProgress: onProgress)
             vadManager = try await VadManager(
                 progressHandler: { progress in
-                    guard let onProgress else { return }
+                    guard onProgress != nil else { return }
                     let update = FluidAudioProgressSupport.makeUpdate(
                         phase: .preparing,
                         component: .vad,
@@ -440,7 +411,7 @@ actor FluidAudioLiveStreamingRecognizer {
                         progress: progress
                     )
                     let scaled = FluidAudioProgressSupport.scale(update, into: 0.46...0.76)
-                    progressDispatcher.submit(scaled, to: onProgress)
+                    progressDispatcher.submit(scaled)
                 }
             )
             await progressDispatcher.drain()
@@ -497,11 +468,11 @@ actor FluidAudioLiveStreamingRecognizer {
                     )
                 )
             }
-            let progressDispatcher = LiveSerialProgressDispatcher()
+            let progressDispatcher = SerialProgressDispatcher(onProgress: onProgress)
             sortformerModels = try await SortformerModels.loadFromHuggingFace(
                 config: Self.liveSortformerConfig,
                 progressHandler: { progress in
-                    guard let onProgress else { return }
+                    guard onProgress != nil else { return }
                     let update = FluidAudioProgressSupport.makeUpdate(
                         phase: .preparing,
                         component: .livePreview,
@@ -509,7 +480,7 @@ actor FluidAudioLiveStreamingRecognizer {
                         progress: progress
                     )
                     let scaled = FluidAudioProgressSupport.scale(update, into: 0.76...0.93)
-                    progressDispatcher.submit(scaled, to: onProgress)
+                    progressDispatcher.submit(scaled)
                 }
             )
             await progressDispatcher.drain()
@@ -829,10 +800,10 @@ actor FluidAudioLiveStreamingRecognizer {
             return .unified(manager)
         }
 
-        let repo = preset.modelRepository
-        try await ModelHub.download(repo, to: base, progressHandler: progressHandler)
-        let modelDir = base.appendingPathComponent(repo.folderName, isDirectory: true)
         if let settings = preset.eouSettings {
+            let repo = preset.modelRepository
+            try await ModelHub.download(repo, to: base, progressHandler: progressHandler)
+            let modelDir = base.appendingPathComponent(repo.folderName, isDirectory: true)
             let manager = StreamingEouAsrManager(
                 chunkSize: settings.chunkSize,
                 eouDebounceMs: settings.debounceMs
@@ -844,9 +815,11 @@ actor FluidAudioLiveStreamingRecognizer {
             return .parakeet(manager)
         }
 
+        // Use StreamingNemotronAsrManager.loadModels(to:) so FluidAudio 0.18.4+ fetches the
+        // ANE-compatible v2 encoder bundle for M2/M3 Macs instead of the legacy ModelHub path.
         let chunkSize: NemotronChunkSize = preset == .nemotronBalanced ? .ms560 : .ms1120
         let manager = StreamingNemotronAsrManager(requestedChunkSize: chunkSize)
-        try await manager.loadModels(from: modelDir)
+        try await manager.loadModels(to: base, progressHandler: progressHandler)
         await manager.setPartialCallback { [weak self] partial in
             Task { await self?.handlePartialCallbackText(partial) }
         }

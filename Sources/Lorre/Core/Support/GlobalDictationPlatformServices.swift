@@ -739,7 +739,7 @@ struct PasteboardSnapshot {
 }
 #endif
 
-final class DisabledGlobalDictationHotKeyService: GlobalDictationHotKeyService, @unchecked Sendable {
+final class DisabledGlobalDictationHotKeyService: GlobalDictationHotKeyService, Sendable {
     func register(
         shortcut: GlobalDictationShortcutChoice,
         handler: @escaping @MainActor @Sendable () -> Void
