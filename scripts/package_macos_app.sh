@@ -113,7 +113,21 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 PLIST
 
 chmod +x "$MACOS_DIR/$APP_NAME"
-codesign --force --deep --sign - "$APP_BUNDLE"
+
+SIGNING_IDENTITY="${CODESIGN_IDENTITY:-}"
+if [[ -z "$SIGNING_IDENTITY" ]]; then
+  SIGNING_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -nE 's/^[[:space:]]*[0-9]+\) ([0-9A-F]{40}) "(Developer ID Application|Apple Development):.*"/\1/p' \
+    | head -n 1 || true)"
+fi
+
+if [[ -n "$SIGNING_IDENTITY" ]]; then
+  echo "Signing app bundle with identity: $SIGNING_IDENTITY"
+  codesign --force --deep --sign "$SIGNING_IDENTITY" "$APP_BUNDLE"
+else
+  echo "Warning: No Developer ID / Apple Development identity found; falling back to ad-hoc signing." >&2
+  codesign --force --deep --sign - "$APP_BUNDLE"
+fi
 
 echo "Created: $APP_BUNDLE"
 echo "Binary:  $MACOS_DIR/$APP_NAME"
