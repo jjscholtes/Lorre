@@ -219,25 +219,48 @@ struct ModelStatusPanelView: View {
             Divider()
                 .overlay(DS.ColorToken.borderSoft)
 
-            DisclosureGroup(isExpanded: $isAdvancedExpanded) {
-                ModelSettingsAdvancedSectionView(
-                    viewModel: viewModel,
-                    activeTooltipRowID: $activeTooltipRowID,
-                    vocabularyDraft: $vocabularyDraft
-                )
-                .padding(.top, DS.Space.x2)
-            } label: {
-                HStack(spacing: DS.Space.x2) {
-                    CapsLabel(text: "Advanced")
-                    Spacer()
-                    Text("\(viewModel.batchTranscriptionConfiguration.mode.label) • \(viewModel.batchTranscriptionConfiguration.languageCode.uppercased()) • \(viewModel.diarizationEngine.shortLabel)")
-                        .font(DS.FontStyle.mono)
-                        .foregroundStyle(DS.ColorToken.fgTertiary)
-                        .lineLimit(1)
+            VStack(alignment: .leading, spacing: DS.Space.x2) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        isAdvancedExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: DS.Space.x2) {
+                        Image(systemName: isAdvancedExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(DS.ColorToken.fgSecondary)
+                            .frame(width: 12, alignment: .center)
+                        CapsLabel(text: "Advanced")
+                        Spacer()
+                        Text("\(viewModel.batchTranscriptionConfiguration.mode.label) • \(viewModel.batchTranscriptionConfiguration.languageCode.uppercased()) • \(viewModel.diarizationEngine.shortLabel)")
+                            .font(DS.FontStyle.mono)
+                            .foregroundStyle(DS.ColorToken.fgTertiary)
+                            .lineLimit(1)
+                    }
+                    .padding(.vertical, DS.Space.x1_5)
+                    .padding(.horizontal, DS.Space.x2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                            .fill(DS.ColorToken.bgPanel)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                            .stroke(DS.ColorToken.borderSoft, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                if isAdvancedExpanded {
+                    ModelSettingsAdvancedSectionView(
+                        viewModel: viewModel,
+                        activeTooltipRowID: $activeTooltipRowID,
+                        vocabularyDraft: $vocabularyDraft
+                    )
+                    .padding(.top, DS.Space.x1)
+                }
             }
-            .tint(DS.ColorToken.fgSecondary)
         }
         .padding(DS.Space.x3)
         .frame(maxWidth: .infinity, alignment: .leading)
