@@ -142,23 +142,56 @@ struct AudioQualityAndDiarizationTests {
         await viewModel.start()
 
         await MainActor.run {
+            viewModel.applyQuickProfile(.teamsCallNL)
+            #expect(viewModel.activeQuickProfile == .teamsCallNL)
+            #expect(viewModel.selectedRecordingSource == .microphoneAndSystemAudio)
+            #expect(viewModel.batchTranscriptionConfiguration.mode == .parakeetUltra)
+            #expect(viewModel.batchTranscriptionConfiguration.languageCode == "nl")
+            #expect(viewModel.liveTranscriptionPreset == .dutchUnified)
+            #expect(viewModel.isSpeakerDiarizationEnabled == true)
+            #expect(viewModel.isEchoCancellationEnabled == true)
+            #expect(viewModel.callWatcherConfiguration.isEnabled == true)
+        }
+
+        await MainActor.run {
+            viewModel.applyQuickProfile(.teamsCallEN)
+            #expect(viewModel.activeQuickProfile == .teamsCallEN)
+            #expect(viewModel.selectedRecordingSource == .microphoneAndSystemAudio)
+            #expect(viewModel.batchTranscriptionConfiguration.languageCode == "en")
+            #expect(viewModel.liveTranscriptionPreset == .balanced)
+            #expect(viewModel.isEchoCancellationEnabled == true)
+        }
+
+        await MainActor.run {
             viewModel.applyQuickProfile(.dutchConversation)
             #expect(viewModel.activeQuickProfile == .dutchConversation)
+            #expect(viewModel.selectedRecordingSource == .microphone)
             #expect(viewModel.batchTranscriptionConfiguration.mode == .parakeetUltra)
             #expect(viewModel.batchTranscriptionConfiguration.languageCode == "nl")
             #expect(viewModel.liveTranscriptionPreset == .dutchUnified)
             #expect(viewModel.isSpeakerDiarizationEnabled == true)
             #expect(viewModel.diarizationEngine == .offlineVbx)
+            #expect(viewModel.isEchoCancellationEnabled == false)
             #expect(viewModel.isDeleteAudioAfterTranscriptionEnabled == false)
         }
 
         await MainActor.run {
             viewModel.applyQuickProfile(.englishInterview)
             #expect(viewModel.activeQuickProfile == .englishInterview)
+            #expect(viewModel.selectedRecordingSource == .microphone)
             #expect(viewModel.batchTranscriptionConfiguration.mode == .parakeetUltra)
             #expect(viewModel.batchTranscriptionConfiguration.languageCode == "en")
             #expect(viewModel.liveTranscriptionPreset == .balanced)
             #expect(viewModel.isSpeakerDiarizationEnabled == true)
+        }
+
+        await MainActor.run {
+            viewModel.applyQuickProfile(.quickDictation)
+            #expect(viewModel.activeQuickProfile == .quickDictation)
+            #expect(viewModel.selectedRecordingSource == .microphone)
+            #expect(viewModel.batchTranscriptionConfiguration.mode == .parakeetV3)
+            #expect(viewModel.isSpeakerDiarizationEnabled == false)
+            #expect(viewModel.globalDictationConfiguration.isEnabled == true)
         }
 
         await MainActor.run {

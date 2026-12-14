@@ -19,7 +19,13 @@ struct ModelSettingsQuickProfilesView: View {
                 }
             }
 
-            HStack(spacing: DS.Space.x1_5) {
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: DS.Space.x1_5),
+                    GridItem(.flexible(), spacing: DS.Space.x1_5)
+                ],
+                spacing: DS.Space.x1_5
+            ) {
                 ForEach(SettingsQuickProfile.allCases) { profile in
                     let isSelected = viewModel.activeQuickProfile == profile
                     Button {

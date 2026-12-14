@@ -272,18 +272,27 @@ struct AutomaticMarkdownExportConfiguration: Codable, Equatable, Sendable {
 }
 
 enum SettingsQuickProfile: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case teamsCallNL
+    case teamsCallEN
     case dutchConversation
     case englishInterview
+    case quickDictation
     case privacyLight
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
+        case .teamsCallNL:
+            return "Teams / Call (NL)"
+        case .teamsCallEN:
+            return "Teams / Call (EN)"
         case .dutchConversation:
             return "Nederlands gesprek"
         case .englishInterview:
             return "Engels interview"
+        case .quickDictation:
+            return "Snelle dictatie"
         case .privacyLight:
             return "Privacy / licht"
         }
@@ -291,21 +300,33 @@ enum SettingsQuickProfile: String, CaseIterable, Identifiable, Equatable, Sendab
 
     var summary: String {
         switch self {
+        case .teamsCallNL:
+            return "Mic + systeemaudio, Parakeet Ultra (NL), NL live, Offline VBx, Echo Cancellation & Call Watcher."
+        case .teamsCallEN:
+            return "Mic + systeemaudio, Parakeet Ultra (EN), Balanced live, Offline VBx, Echo Cancellation & Call Watcher."
         case .dutchConversation:
-            return "Parakeet Ultra (NL), Nederlandse live preview & Offline VBx sprekers."
+            return "Microfoon, Parakeet Ultra (NL), Nederlandse live preview & Offline VBx sprekers."
         case .englishInterview:
-            return "Parakeet Ultra (EN), balanced live preview & Offline VBx sprekers."
+            return "Microfoon, Parakeet Ultra (EN), Balanced live preview & Offline VBx sprekers."
+        case .quickDictation:
+            return "Microfoon, Parakeet v3 zonder sprekers & Global Dictation ingeschakeld."
         case .privacyLight:
-            return "Parakeet v3 zonder sprekers; bronaudio wordt na transcriptie verwijderd."
+            return "Parakeet v3 zonder sprekers; bronaudio wordt na transcriptie automatisch verwijderd."
         }
     }
 
     var systemImage: String {
         switch self {
+        case .teamsCallNL:
+            return "video"
+        case .teamsCallEN:
+            return "video.fill"
         case .dutchConversation:
             return "bubble.left.and.bubble.right"
         case .englishInterview:
             return "person.2.wave.2"
+        case .quickDictation:
+            return "mic.badge.plus"
         case .privacyLight:
             return "lock.shield"
         }

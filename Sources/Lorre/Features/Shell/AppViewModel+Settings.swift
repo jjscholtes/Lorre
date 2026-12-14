@@ -7,21 +7,54 @@ import AppKit
 
 extension AppViewModel {
     var activeQuickProfile: SettingsQuickProfile? {
-        if batchTranscriptionConfiguration.mode == .parakeetUltra,
+        if selectedRecordingSource == .microphoneAndSystemAudio,
+           batchTranscriptionConfiguration.mode == .parakeetUltra,
            batchTranscriptionConfiguration.languageCode == "nl",
            liveTranscriptionPreset == .dutchUnified,
            isSpeakerDiarizationEnabled,
            diarizationEngine == .offlineVbx,
+           isEchoCancellationEnabled,
+           callWatcherConfiguration.isEnabled,
            !isDeleteAudioAfterTranscriptionEnabled {
-            return .dutchConversation
+            return .teamsCallNL
         }
-        if batchTranscriptionConfiguration.mode == .parakeetUltra,
+        if selectedRecordingSource == .microphoneAndSystemAudio,
+           batchTranscriptionConfiguration.mode == .parakeetUltra,
            batchTranscriptionConfiguration.languageCode == "en",
            liveTranscriptionPreset == .balanced,
            isSpeakerDiarizationEnabled,
            diarizationEngine == .offlineVbx,
+           isEchoCancellationEnabled,
+           callWatcherConfiguration.isEnabled,
+           !isDeleteAudioAfterTranscriptionEnabled {
+            return .teamsCallEN
+        }
+        if selectedRecordingSource == .microphone,
+           batchTranscriptionConfiguration.mode == .parakeetUltra,
+           batchTranscriptionConfiguration.languageCode == "nl",
+           liveTranscriptionPreset == .dutchUnified,
+           isSpeakerDiarizationEnabled,
+           diarizationEngine == .offlineVbx,
+           !isEchoCancellationEnabled,
+           !isDeleteAudioAfterTranscriptionEnabled {
+            return .dutchConversation
+        }
+        if selectedRecordingSource == .microphone,
+           batchTranscriptionConfiguration.mode == .parakeetUltra,
+           batchTranscriptionConfiguration.languageCode == "en",
+           liveTranscriptionPreset == .balanced,
+           isSpeakerDiarizationEnabled,
+           diarizationEngine == .offlineVbx,
+           !isEchoCancellationEnabled,
            !isDeleteAudioAfterTranscriptionEnabled {
             return .englishInterview
+        }
+        if selectedRecordingSource == .microphone,
+           batchTranscriptionConfiguration.mode == .parakeetV3,
+           !isSpeakerDiarizationEnabled,
+           globalDictationConfiguration.isEnabled,
+           !isDeleteAudioAfterTranscriptionEnabled {
+            return .quickDictation
         }
         if batchTranscriptionConfiguration.mode == .parakeetV3,
            !isSpeakerDiarizationEnabled,
@@ -34,14 +67,21 @@ extension AppViewModel {
     func applyQuickProfile(_ profile: SettingsQuickProfile) {
         let concurrency = batchTranscriptionConfiguration.parallelChunkConcurrency
         let cohereMode = batchTranscriptionConfiguration.cohereTranscriptMode
+        let canChangeSource = !isRecording && !isStartingRecording && !isStoppingRecording
+
+        let nextSource: RecordingSource?
         let nextBatch: BatchTranscriptionConfiguration
         let nextLivePreset: LiveTranscriptionPreset?
         let nextDiarizationEnabled: Bool
         let nextDiarizationEngine: DiarizationEngine
+        let nextEchoCancellation: Bool
         let nextDeleteAudio: Bool
+        let nextCallWatcher: CallWatcherConfiguration?
+        let nextGlobalDictation: GlobalDictationConfiguration?
 
         switch profile {
-        case .dutchConversation:
+        case .teamsCallNL:
+            nextSource = canChangeSource ? .microphoneAndSystemAudio : nil
             nextBatch = BatchTranscriptionConfiguration(
                 mode: .parakeetUltra,
                 languageCode: "nl",
@@ -51,8 +91,16 @@ extension AppViewModel {
             nextLivePreset = isLiveEngineSelectionLocked ? nil : .dutchUnified
             nextDiarizationEnabled = true
             nextDiarizationEngine = .offlineVbx
+            nextEchoCancellation = true
             nextDeleteAudio = false
-        case .englishInterview:
+            nextCallWatcher = CallWatcherConfiguration(
+                isEnabled: true,
+                defaultRecordingSource: .microphoneAndSystemAudio,
+                cooldownSeconds: callWatcherConfiguration.cooldownSeconds
+            )
+            nextGlobalDictation = nil
+        case .teamsCallEN:
+            nextSource = canChangeSource ? .microphoneAndSystemAudio : nil
             nextBatch = BatchTranscriptionConfiguration(
                 mode: .parakeetUltra,
                 languageCode: "en",
@@ -62,8 +110,46 @@ extension AppViewModel {
             nextLivePreset = isLiveEngineSelectionLocked ? nil : .balanced
             nextDiarizationEnabled = true
             nextDiarizationEngine = .offlineVbx
+            nextEchoCancellation = true
             nextDeleteAudio = false
-        case .privacyLight:
+            nextCallWatcher = CallWatcherConfiguration(
+                isEnabled: true,
+                defaultRecordingSource: .microphoneAndSystemAudio,
+                cooldownSeconds: callWatcherConfiguration.cooldownSeconds
+            )
+            nextGlobalDictation = nil
+        case .dutchConversation:
+            nextSource = canChangeSource ? .microphone : nil
+            nextBatch = BatchTranscriptionConfiguration(
+                mode: .parakeetUltra,
+                languageCode: "nl",
+                parallelChunkConcurrency: concurrency,
+                cohereTranscriptMode: cohereMode
+            )
+            nextLivePreset = isLiveEngineSelectionLocked ? nil : .dutchUnified
+            nextDiarizationEnabled = true
+            nextDiarizationEngine = .offlineVbx
+            nextEchoCancellation = false
+            nextDeleteAudio = false
+            nextCallWatcher = nil
+            nextGlobalDictation = nil
+        case .englishInterview:
+            nextSource = canChangeSource ? .microphone : nil
+            nextBatch = BatchTranscriptionConfiguration(
+                mode: .parakeetUltra,
+                languageCode: "en",
+                parallelChunkConcurrency: concurrency,
+                cohereTranscriptMode: cohereMode
+            )
+            nextLivePreset = isLiveEngineSelectionLocked ? nil : .balanced
+            nextDiarizationEnabled = true
+            nextDiarizationEngine = .offlineVbx
+            nextEchoCancellation = false
+            nextDeleteAudio = false
+            nextCallWatcher = nil
+            nextGlobalDictation = nil
+        case .quickDictation:
+            nextSource = canChangeSource ? .microphone : nil
             nextBatch = BatchTranscriptionConfiguration(
                 mode: .parakeetV3,
                 languageCode: batchTranscriptionConfiguration.languageCode,
@@ -73,20 +159,57 @@ extension AppViewModel {
             nextLivePreset = nil
             nextDiarizationEnabled = false
             nextDiarizationEngine = diarizationEngine
+            nextEchoCancellation = false
+            nextDeleteAudio = false
+            nextCallWatcher = nil
+            nextGlobalDictation = GlobalDictationConfiguration(
+                isEnabled: true,
+                shortcut: globalDictationConfiguration.shortcut
+            )
+        case .privacyLight:
+            nextSource = nil
+            nextBatch = BatchTranscriptionConfiguration(
+                mode: .parakeetV3,
+                languageCode: batchTranscriptionConfiguration.languageCode,
+                parallelChunkConcurrency: concurrency,
+                cohereTranscriptMode: cohereMode
+            )
+            nextLivePreset = nil
+            nextDiarizationEnabled = false
+            nextDiarizationEngine = diarizationEngine
+            nextEchoCancellation = false
             nextDeleteAudio = true
+            nextCallWatcher = nil
+            nextGlobalDictation = nil
         }
 
+        if let nextSource {
+            selectedRecordingSource = nextSource
+        }
         batchTranscriptionConfiguration = nextBatch
         if let nextLivePreset {
             liveTranscriptionPreset = nextLivePreset
         }
         isSpeakerDiarizationEnabled = nextDiarizationEnabled
         diarizationEngine = nextDiarizationEngine
+        isEchoCancellationEnabled = nextEchoCancellation
         isDeleteAudioAfterTranscriptionEnabled = nextDeleteAudio
+        if let nextCallWatcher {
+            callWatcherConfiguration = nextCallWatcher
+            callWatcherStatusLine = "Listening for calls…"
+        }
+        if let nextGlobalDictation {
+            globalDictationConfiguration = nextGlobalDictation
+            globalDictationStatusLine = "Ready • \(nextGlobalDictation.shortcut.label)"
+        }
 
         Task { [weak self] in
             guard let self else { return }
             do {
+                if let nextSource {
+                    _ = try await self.dependencies.settings.setSelectedRecordingSource(nextSource)
+                    await self.refreshLiveTranscriptionSupport(for: nextSource)
+                }
                 _ = try await self.dependencies.settings.setBatchTranscriptionConfiguration(nextBatch)
                 if let nextLivePreset {
                     _ = try await self.dependencies.settings.setLiveTranscriptionPreset(nextLivePreset)
@@ -94,7 +217,21 @@ extension AppViewModel {
                 }
                 _ = try await self.dependencies.settings.setSpeakerDiarizationEnabled(nextDiarizationEnabled)
                 _ = try await self.dependencies.settings.setDiarizationEngine(nextDiarizationEngine)
+                _ = try await self.dependencies.settings.setEchoCancellationEnabled(nextEchoCancellation)
                 _ = try await self.dependencies.settings.setDeleteAudioAfterTranscriptionEnabled(nextDeleteAudio)
+                if let nextCallWatcher {
+                    _ = try await self.dependencies.settings.saveCallWatcherConfiguration(nextCallWatcher)
+                    await MainActor.run {
+                        self.startCallWatcherIfNeeded()
+                        self.requestCallPromptNotificationAuthorization()
+                    }
+                }
+                if let nextGlobalDictation {
+                    _ = try await self.dependencies.settings.saveGlobalDictationConfiguration(nextGlobalDictation)
+                    await MainActor.run {
+                        self.registerGlobalDictationHotKeyIfNeeded()
+                    }
+                }
                 await self.pushProcessingConfigurationIfIdle()
                 await self.dependencies.metrics.log(
                     name: "settings_quick_profile_applied",
