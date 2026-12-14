@@ -82,6 +82,7 @@ final class AppViewModel {
     var isLiveTranscriptionSupported: Bool = false
     var isLiveTranscriptionEnabled: Bool = false
     var isDeleteAudioAfterTranscriptionEnabled: Bool = false
+    var isEchoCancellationEnabled: Bool = false
     var isTranscriptConfidenceVisible: Bool = false
     var automaticMarkdownExportConfiguration = AutomaticMarkdownExportConfiguration()
     var automaticMarkdownExportFileNameTemplate = AutomaticMarkdownExportConfiguration.defaultFileNameTemplate

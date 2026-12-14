@@ -8,17 +8,20 @@ actor FluidAudioDiarizationService: SpeakerDiarizationService {
 
     private let enrollmentService: any SpeakerEnrollmentService
     private var diarizationEngine: DiarizationEngine = .offlineVbx
-    private var offlineManager: OfflineDiarizerManager?
-    private var offlinePreparedSpeakerHint: DiarizationSpeakerCountHint = .auto
+    private var offlineModels: OfflineDiarizerModels?
+    private var offlineWarmedUp = false
     private var sortformerModels: SortformerModels?
     private var sortformerDiarizer: SortformerDiarizer?
     private var lsEendModel: LSEENDModel?
     private var lsEendDiarizer: LSEENDDiarizer?
+    private var nemotron3Models: Nemotron3Models?
+    private var nemotron3Diarizer: Nemotron3Diarizer?
     private var knownSpeakers: [KnownSpeaker] = []
     private let representativeAudioLimitSeconds: Double = 10.0
     private let knownSpeakerMatchThreshold: Float = 0.36
     private static let diarizationInputSampleRate = 16_000.0
     private static let sortformerConfig = SortformerConfig.balancedV2_1
+    private static let nemotron3Config = Nemotron3Config.fast128
 
     init(enrollmentService: any SpeakerEnrollmentService) {
         self.enrollmentService = enrollmentService
@@ -70,6 +73,8 @@ actor FluidAudioDiarizationService: SpeakerDiarizationService {
             try await ensureSortformerPrepared(onProgress: onProgress)
         case .lsEend:
             try await ensureLSEENDPrepared(onProgress: onProgress)
+        case .nemotron3:
+            try await ensureNemotron3Prepared(onProgress: onProgress)
         }
     }
 
@@ -85,8 +90,7 @@ actor FluidAudioDiarizationService: SpeakerDiarizationService {
         expectedSpeakers: DiarizationSpeakerCountHint,
         onProgress: (@Sendable (ProcessingUpdate) async -> Void)? = nil
     ) async throws {
-        let normalizedHint = expectedSpeakers.normalized()
-        if offlineManager != nil, normalizedHint == offlinePreparedSpeakerHint {
+        if offlineModels != nil, offlineWarmedUp {
             if let onProgress {
                 await onProgress(
                     FluidAudioProgressSupport.readyUpdate(
@@ -112,49 +116,56 @@ actor FluidAudioDiarizationService: SpeakerDiarizationService {
             )
         }
 
-        let manager = OfflineDiarizerManager(config: qualityTunedConfig(expectedSpeakers: normalizedHint))
-        let progressDispatcher = SerialProgressDispatcher(onProgress: onProgress)
         let models: OfflineDiarizerModels
-        do {
-            models = try await OfflineDiarizerModels.load(
-                progressHandler: { progress in
-                    guard onProgress != nil else { return }
-                    let update = FluidAudioProgressSupport.makeUpdate(
+        if let existing = offlineModels {
+            models = existing
+        } else {
+            let progressDispatcher = SerialProgressDispatcher(onProgress: onProgress)
+            do {
+                models = try await OfflineDiarizerModels.load(
+                    progressHandler: { progress in
+                        guard onProgress != nil else { return }
+                        let update = FluidAudioProgressSupport.makeUpdate(
+                            phase: .preparing,
+                            component: .diarization,
+                            label: "Preparing diarization models",
+                            progress: progress
+                        )
+                        let scaled = FluidAudioProgressSupport.scale(update, into: 0.0...0.94)
+                        progressDispatcher.submit(scaled)
+                    }
+                )
+            } catch {
+                await progressDispatcher.drain()
+                throw error
+            }
+            await progressDispatcher.drain()
+            self.offlineModels = models
+        }
+
+        if !offlineWarmedUp {
+            let warmupManager = OfflineDiarizerManager(config: qualityTunedConfig(expectedSpeakers: expectedSpeakers))
+            warmupManager.initialize(models: models)
+            if let onProgress {
+                await onProgress(
+                    ProcessingUpdate(
                         phase: .preparing,
                         component: .diarization,
-                        label: "Preparing diarization models",
-                        progress: progress
+                        label: "Warming diarization models",
+                        detail: "Running an initial speaker pass to reduce first-use latency…",
+                        fraction: 0.97
                     )
-                    let scaled = FluidAudioProgressSupport.scale(update, into: 0.0...0.94)
-                    progressDispatcher.submit(scaled)
-                }
-            )
-        } catch {
-            await progressDispatcher.drain()
-            throw error
-        }
-        await progressDispatcher.drain()
-        manager.initialize(models: models)
-        if let onProgress {
-            await onProgress(
-                ProcessingUpdate(
-                    phase: .preparing,
-                    component: .diarization,
-                    label: "Warming diarization models",
-                    detail: "Running an initial speaker pass to reduce first-use latency…",
-                    fraction: 0.97
                 )
-            )
+            }
+            do {
+                _ = try await warmupManager.process(audio: Array(repeating: 0, count: 32_000))
+            } catch OfflineDiarizationError.noSpeechDetected {
+                // Expected for silence-only warmup audio; the model graph has still been exercised.
+            } catch {
+                throw error
+            }
+            self.offlineWarmedUp = true
         }
-        do {
-            _ = try await manager.process(audio: Array(repeating: 0, count: 32_000))
-        } catch OfflineDiarizationError.noSpeechDetected {
-            // Expected for silence-only warmup audio; the model graph has still been exercised.
-        } catch {
-            throw error
-        }
-        self.offlineManager = manager
-        self.offlinePreparedSpeakerHint = normalizedHint
         if let onProgress {
             await onProgress(
                 FluidAudioProgressSupport.readyUpdate(
@@ -336,6 +347,11 @@ actor FluidAudioDiarizationService: SpeakerDiarizationService {
             let loadedAudioData = try await ProcessingAudioContext.loadSamples(for: url)
             spans = try await diarizeLSEEND(audioData: loadedAudioData, onProgress: onProgress)
             audioData = loadedAudioData
+        case .nemotron3:
+            engineLabel = "Nemotron 3"
+            let loadedAudioData = try await ProcessingAudioContext.loadSamples(for: url)
+            spans = try await diarizeNemotron3(audioData: loadedAudioData, onProgress: onProgress)
+            audioData = loadedAudioData
         }
 
         if let onProgress {
@@ -380,21 +396,122 @@ actor FluidAudioDiarizationService: SpeakerDiarizationService {
         return DiarizationResult(spans: relabeled.spans, speakerProfiles: relabeled.profiles)
     }
 
+    private static let cachedFeaturesFileName = "diarization-features.json"
+
+    private static func cachedFeaturesURL(for audioURL: URL) -> URL {
+        audioURL.deletingLastPathComponent().appendingPathComponent(cachedFeaturesFileName)
+    }
+
+    func canFastRecluster(audioURL: URL) async -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: audioURL.path(percentEncoded: false))
+            && fm.fileExists(atPath: Self.cachedFeaturesURL(for: audioURL).path(percentEncoded: false))
+    }
+
+    func recluster(
+        audioURL: URL,
+        expectedSpeakers: DiarizationSpeakerCountHint,
+        onProgress: (@Sendable (ProcessingUpdate) async -> Void)? = nil
+    ) async throws -> DiarizationResult? {
+        let featuresURL = Self.cachedFeaturesURL(for: audioURL)
+        guard FileManager.default.fileExists(atPath: featuresURL.path(percentEncoded: false)) else {
+            return nil
+        }
+
+        if let onProgress {
+            await onProgress(
+                ProcessingUpdate(
+                    phase: .diarizing,
+                    component: .diarization,
+                    label: "Re-clustering speakers",
+                    detail: "Loading cached speaker embeddings…",
+                    fraction: 0.2
+                )
+            )
+        }
+
+        try await ensureOfflineModelsReady(expectedSpeakers: expectedSpeakers, onProgress: nil)
+        guard let offlineModels else {
+            throw LorreError.processingFailed("Offline diarizer models are unavailable.")
+        }
+
+        let data = try Data(contentsOf: featuresURL)
+        let features = try JSONDecoder().decode(DiarizationFeatures.self, from: data)
+
+        let config = qualityTunedConfig(expectedSpeakers: expectedSpeakers)
+        let manager = OfflineDiarizerManager(config: config)
+        manager.initialize(models: offlineModels)
+
+        let factory = AudioSourceFactory()
+        let (source, _) = try factory.makeDiskBackedSource(
+            from: audioURL,
+            targetSampleRate: config.segmentation.sampleRate
+        )
+        defer { source.cleanup() }
+
+        let prepared = PreparedDiarization(features: features, audioSource: source)
+        let result = try manager.cluster(prepared)
+        let spans = spansFromOfflineSegments(result.segments)
+        guard !spans.isEmpty else { return nil }
+
+        if knownSpeakers.isEmpty {
+            if let onProgress {
+                await onProgress(
+                    ProcessingUpdate(
+                        phase: .diarizing,
+                        component: .diarization,
+                        label: "Speaker re-clustering complete",
+                        detail: "Updated \(spans.count) speaker spans.",
+                        fraction: 1.0
+                    )
+                )
+            }
+            return DiarizationResult(spans: spans, speakerProfiles: [])
+        }
+
+        let audioData = try await ProcessingAudioContext.loadSamples(for: audioURL)
+        let relabeled = try await relabelKnownSpeakers(in: spans, audioData: audioData)
+        if let onProgress {
+            await onProgress(
+                ProcessingUpdate(
+                    phase: .diarizing,
+                    component: .diarization,
+                    label: "Speaker re-clustering complete",
+                    detail: "Updated \(relabeled.spans.count) speaker spans.",
+                    fraction: 1.0
+                )
+            )
+        }
+        return DiarizationResult(spans: relabeled.spans, speakerProfiles: relabeled.profiles)
+    }
+
     private func diarizeOffline(
         url: URL,
         expectedSpeakers: DiarizationSpeakerCountHint,
         onProgress: (@Sendable (ProcessingUpdate) async -> Void)?
     ) async throws -> [DiarizationSpan] {
         try await ensureOfflineModelsReady(expectedSpeakers: expectedSpeakers, onProgress: nil)
-        guard let offlineManager else {
+        guard let offlineModels else {
             throw LorreError.processingFailed("Offline diarizer is not initialized.")
         }
 
+        let config = qualityTunedConfig(expectedSpeakers: expectedSpeakers)
+        let manager = OfflineDiarizerManager(config: config)
+        manager.initialize(models: offlineModels)
+
+        let factory = AudioSourceFactory()
+        let (source, loadDuration) = try factory.makeDiskBackedSource(
+            from: url,
+            targetSampleRate: config.segmentation.sampleRate
+        )
+        defer { source.cleanup() }
+
         let progressDispatcher = SerialProgressDispatcher(onProgress: onProgress)
-        let diarizedSpans: [(start: Double, end: Double, speakerId: String)]
+        let prepared: PreparedDiarization
         do {
-            let result = try await offlineManager.process(
-                url,
+            prepared = try await manager.prepare(
+                audioSource: source,
+                audioLoadingSeconds: loadDuration,
                 progressCallback: { processedChunks, totalChunks in
                     guard onProgress != nil else { return }
                     let update = Self.chunkProgressUpdate(
@@ -405,22 +522,25 @@ actor FluidAudioDiarizationService: SpeakerDiarizationService {
                     progressDispatcher.submit(update)
                 }
             )
-            diarizedSpans = result.segments.map { segment in
-                (
-                    start: Double(segment.startTimeSeconds),
-                    end: Double(segment.endTimeSeconds),
-                    speakerId: segment.speakerId
-                )
-            }
         } catch {
             await progressDispatcher.drain()
             throw error
         }
         await progressDispatcher.drain()
 
-        return diarizedSpans.compactMap { segment -> DiarizationSpan? in
-            let start = segment.start
-            let end = segment.end
+        // Cache deterministic segmentation + embeddings so speaker-count changes can re-cluster in seconds.
+        if let encodedFeatures = try? JSONEncoder().encode(prepared.features) {
+            try? AtomicFileWriter.write(encodedFeatures, to: Self.cachedFeaturesURL(for: url))
+        }
+
+        let result = try manager.cluster(prepared)
+        return spansFromOfflineSegments(result.segments)
+    }
+
+    private func spansFromOfflineSegments(_ segments: [TimedSpeakerSegment]) -> [DiarizationSpan] {
+        segments.compactMap { segment -> DiarizationSpan? in
+            let start = Double(segment.startTimeSeconds)
+            let end = Double(segment.endTimeSeconds)
             guard end > start else { return nil }
             let startMs = max(0, Int(start * 1000))
             let endMs = max(startMs + 1, Int(end * 1000))
@@ -509,6 +629,180 @@ actor FluidAudioDiarizationService: SpeakerDiarizationService {
         await progressDispatcher.drain()
 
         return diarizerSpans(from: timeline.speakers.values.flatMap(\.finalizedSegments))
+    }
+
+    private func ensureNemotron3Prepared(
+        onProgress: (@Sendable (ProcessingUpdate) async -> Void)? = nil
+    ) async throws {
+        if nemotron3Diarizer != nil {
+            if let onProgress {
+                await onProgress(
+                    FluidAudioProgressSupport.readyUpdate(
+                        phase: .preparing,
+                        component: .diarization,
+                        label: "Diarization ready",
+                        detail: "Nemotron 3 diarization is already prepared."
+                    )
+                )
+            }
+            return
+        }
+
+        if let onProgress {
+            await onProgress(
+                ProcessingUpdate(
+                    phase: .preparing,
+                    component: .diarization,
+                    label: "Preparing diarization models",
+                    detail: "Checking Nemotron 3 diarization models…",
+                    fraction: 0.01
+                )
+            )
+        }
+
+        if nemotron3Models == nil {
+            let progressDispatcher = SerialProgressDispatcher(onProgress: onProgress)
+            do {
+                nemotron3Models = try await Nemotron3Models.loadFromHuggingFace(
+                    config: Self.nemotron3Config,
+                    progressHandler: { progress in
+                        guard onProgress != nil else { return }
+                        let update = FluidAudioProgressSupport.makeUpdate(
+                            phase: .preparing,
+                            component: .diarization,
+                            label: "Preparing diarization models",
+                            progress: progress
+                        )
+                        progressDispatcher.submit(update)
+                    }
+                )
+            } catch {
+                await progressDispatcher.drain()
+                throw error
+            }
+            await progressDispatcher.drain()
+        }
+
+        guard let nemotron3Models else {
+            throw LorreError.processingFailed("Nemotron 3 diarization models are unavailable.")
+        }
+
+        nemotron3Diarizer = Nemotron3Diarizer(config: Self.nemotron3Config, models: nemotron3Models)
+
+        if let onProgress {
+            await onProgress(
+                FluidAudioProgressSupport.readyUpdate(
+                    phase: .preparing,
+                    component: .diarization,
+                    label: "Diarization ready",
+                    detail: "Nemotron 3 diarization models are loaded."
+                )
+            )
+        }
+    }
+
+    private func diarizeNemotron3(
+        audioData: [Float],
+        onProgress: (@Sendable (ProcessingUpdate) async -> Void)?
+    ) async throws -> [DiarizationSpan] {
+        try await ensureNemotron3Prepared(onProgress: nil)
+        guard let nemotron3Diarizer else {
+            throw LorreError.processingFailed("Nemotron 3 diarizer is not initialized.")
+        }
+
+        if let onProgress {
+            await onProgress(
+                ProcessingUpdate(
+                    phase: .diarizing,
+                    component: .diarization,
+                    label: "Assigning speakers with Nemotron 3",
+                    detail: "Running 8-speaker Neural Engine diarization…",
+                    fraction: 0.25
+                )
+            )
+        }
+
+        nemotron3Diarizer.reset()
+        let (probabilities, frameCount) = try nemotron3Diarizer.processComplete(audioData)
+        return Self.spansFromNemotron3Probabilities(
+            probabilities,
+            frameCount: frameCount,
+            speakerCount: Self.nemotron3Config.numSpeakers
+        )
+    }
+
+    static func spansFromNemotron3Probabilities(
+        _ probabilities: [Float],
+        frameCount: Int,
+        speakerCount: Int = 8,
+        frameDurationMs: Int = 10,
+        onsetThreshold: Float = 0.50,
+        offsetThreshold: Float = 0.35,
+        minDurationMs: Int = 120,
+        mergeGapMs: Int = 250
+    ) -> [DiarizationSpan] {
+        guard frameCount > 0, speakerCount > 0, probabilities.count >= frameCount * speakerCount else {
+            return []
+        }
+
+        var allSpans: [DiarizationSpan] = []
+
+        for speakerIndex in 0..<speakerCount {
+            var rawIntervals: [(startMs: Int, endMs: Int)] = []
+            var activeStartFrame: Int?
+
+            for frame in 0..<frameCount {
+                let probability = probabilities[(frame * speakerCount) + speakerIndex]
+                if activeStartFrame == nil {
+                    if probability >= onsetThreshold {
+                        activeStartFrame = frame
+                    }
+                } else if probability < offsetThreshold {
+                    let startMs = (activeStartFrame ?? frame) * frameDurationMs
+                    let endMs = frame * frameDurationMs
+                    if endMs > startMs {
+                        rawIntervals.append((startMs, endMs))
+                    }
+                    activeStartFrame = nil
+                }
+            }
+
+            if let openStart = activeStartFrame {
+                let startMs = openStart * frameDurationMs
+                let endMs = frameCount * frameDurationMs
+                if endMs > startMs {
+                    rawIntervals.append((startMs, endMs))
+                }
+            }
+
+            // Merge brief gaps for the same speaker, then drop tiny blips.
+            var merged: [(startMs: Int, endMs: Int)] = []
+            for interval in rawIntervals {
+                if let last = merged.last, interval.startMs - last.endMs <= mergeGapMs {
+                    merged[merged.count - 1].endMs = max(last.endMs, interval.endMs)
+                } else {
+                    merged.append(interval)
+                }
+            }
+
+            let speakerID = DiarizationSpeakerLabelNormalizer.normalize(String(speakerIndex))
+            for interval in merged where (interval.endMs - interval.startMs) >= minDurationMs {
+                allSpans.append(
+                    DiarizationSpan(
+                        startMs: interval.startMs,
+                        endMs: interval.endMs,
+                        speakerId: speakerID,
+                        sourceSpeakerId: speakerID
+                    )
+                )
+            }
+        }
+
+        return allSpans.sorted { lhs, rhs in
+            if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+            if lhs.endMs != rhs.endMs { return lhs.endMs < rhs.endMs }
+            return lhs.speakerId < rhs.speakerId
+        }
     }
 
     private static func chunkProgressUpdate(

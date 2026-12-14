@@ -91,7 +91,9 @@ enum FluidAudioIntegrationProbe {
             VadManager.self,
             OfflineDiarizerManager.self,
             SortformerDiarizer.self,
-            LSEENDDiarizer.self
+            LSEENDDiarizer.self,
+            Nemotron3Diarizer.self,
+            LocalVqeManager.self
         ]
     }
     #endif

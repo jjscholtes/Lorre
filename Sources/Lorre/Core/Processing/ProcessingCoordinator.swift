@@ -21,6 +21,7 @@ actor ProcessingCoordinator {
         diarizationExpectedSpeakers: DiarizationSpeakerCountHint = .auto,
         exportDiarizationDebugArtifact: Bool = false,
         deleteAudioAfterTranscription: Bool = false,
+        enableEchoCancellation: Bool = false,
         onProgress: @escaping @Sendable (ProcessingUpdate) async -> Void
     ) async throws -> TranscriptDocument {
         guard var session = try await store.loadSession(id: sessionId) else {
@@ -56,13 +57,46 @@ actor ProcessingCoordinator {
             try RecordingRecovery.restoreAudioIfNeeded(for: session, in: sessionDir)
             let audioURL = try SafeSessionFileResolver.fileURL(named: session.audioFileName, in: sessionDir)
 
-            let audioCache = ProcessingAudioCache(audioURL: audioURL)
+            var processingAudioURL = audioURL
+            var temporaryEchoCancelledURL: URL?
+            if enableEchoCancellation,
+               session.recordingSource == .microphoneAndSystemAudio,
+               let micName = session.microphoneStemFileName,
+               let sysName = session.systemAudioStemFileName,
+               let micURL = try? SafeSessionFileResolver.fileURL(named: micName, in: sessionDir),
+               let sysURL = try? SafeSessionFileResolver.fileURL(named: sysName, in: sessionDir),
+               FileManager.default.fileExists(atPath: micURL.path(percentEncoded: false)),
+               FileManager.default.fileExists(atPath: sysURL.path(percentEncoded: false)) {
+                await onProgress(
+                    ProcessingUpdate(
+                        phase: .preparing,
+                        label: "Suppressing speaker echo (LocalVQE)",
+                        fraction: 0.29
+                    )
+                )
+                let aecURL = sessionDir.appendingPathComponent("aec-mix-\(UUID().uuidString).caf")
+                if let cleanedURL = try? await LocalVQEEchoCanceller.shared.makeEchoCancelledMix(
+                    microphoneURL: micURL,
+                    systemAudioURL: sysURL,
+                    destinationURL: aecURL
+                ) {
+                    processingAudioURL = cleanedURL
+                    temporaryEchoCancelledURL = cleanedURL
+                }
+            }
+            defer {
+                if let temporaryEchoCancelledURL {
+                    try? FileManager.default.removeItem(at: temporaryEchoCancelledURL)
+                }
+            }
+
+            let audioCache = ProcessingAudioCache(audioURL: processingAudioURL)
             let (transcription, diarization): (TranscriptionResult, DiarizationResult?) =
                 try await ProcessingAudioContext.$current.withValue(audioCache) {
                     try await updateSession(&session, status: .processing, phase: .transcribing, label: "Transcribing audio", fraction: 0.3)
                     await onProgress(ProcessingUpdate(phase: .transcribing, label: "Transcribing audio", fraction: 0.3))
                     let transcription = try await transcriptionService.transcribe(
-                        url: audioURL,
+                        url: processingAudioURL,
                         sessionTitle: session.displayTitle,
                         source: session.recordingSource
                     )
@@ -113,7 +147,7 @@ actor ProcessingCoordinator {
                         try await updateSession(&session, status: .processing, phase: .diarizing, label: "Assigning speakers", fraction: 0.6)
                         await onProgress(ProcessingUpdate(phase: .diarizing, label: "Assigning speakers", fraction: 0.6))
                         diarization = try await diarizationService.diarize(
-                            url: audioURL,
+                            url: processingAudioURL,
                             expectedDurationSeconds: session.durationSeconds,
                             expectedSpeakers: diarizationExpectedSpeakers,
                             onProgress: { update in

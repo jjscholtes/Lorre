@@ -54,6 +54,30 @@ protocol SpeakerDiarizationService: Sendable {
         expectedSpeakers: DiarizationSpeakerCountHint,
         onProgress: (@Sendable (ProcessingUpdate) async -> Void)?
     ) async throws -> DiarizationResult?
+    func canFastRecluster(audioURL: URL) async -> Bool
+    func recluster(
+        audioURL: URL,
+        expectedSpeakers: DiarizationSpeakerCountHint,
+        onProgress: (@Sendable (ProcessingUpdate) async -> Void)?
+    ) async throws -> DiarizationResult?
+}
+
+extension SpeakerDiarizationService {
+    func canFastRecluster(audioURL: URL) async -> Bool {
+        _ = audioURL
+        return false
+    }
+
+    func recluster(
+        audioURL: URL,
+        expectedSpeakers: DiarizationSpeakerCountHint,
+        onProgress: (@Sendable (ProcessingUpdate) async -> Void)?
+    ) async throws -> DiarizationResult? {
+        _ = audioURL
+        _ = expectedSpeakers
+        _ = onProgress
+        return nil
+    }
 }
 
 protocol SpeakerEnrollmentService: Sendable {

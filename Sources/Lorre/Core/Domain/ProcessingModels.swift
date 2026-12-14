@@ -128,6 +128,7 @@ enum DiarizationEngine: String, Codable, CaseIterable, Equatable, Hashable, Send
     case offlineVbx
     case sortformer
     case lsEend
+    case nemotron3
 
     var shortLabel: String {
         switch self {
@@ -137,6 +138,8 @@ enum DiarizationEngine: String, Codable, CaseIterable, Equatable, Hashable, Send
             return "Sort"
         case .lsEend:
             return "LS-EEND"
+        case .nemotron3:
+            return "Nemotron"
         }
     }
 
@@ -148,6 +151,8 @@ enum DiarizationEngine: String, Codable, CaseIterable, Equatable, Hashable, Send
             return "Sortformer"
         case .lsEend:
             return "LS-EEND"
+        case .nemotron3:
+            return "Nemotron 3"
         }
     }
 
@@ -159,6 +164,8 @@ enum DiarizationEngine: String, Codable, CaseIterable, Equatable, Hashable, Send
             return "Stable 4-speaker diarization with stronger identity continuity."
         case .lsEend:
             return "Overlap-friendly diarization for up to 10 speakers."
+        case .nemotron3:
+            return "Neural Engine streaming diarizer for up to 8 speakers."
         }
     }
 }

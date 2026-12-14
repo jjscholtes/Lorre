@@ -6,6 +6,115 @@ import AppKit
 #endif
 
 extension AppViewModel {
+    var activeQuickProfile: SettingsQuickProfile? {
+        if batchTranscriptionConfiguration.mode == .parakeetUltra,
+           batchTranscriptionConfiguration.languageCode == "nl",
+           liveTranscriptionPreset == .dutchUnified,
+           isSpeakerDiarizationEnabled,
+           diarizationEngine == .offlineVbx,
+           !isDeleteAudioAfterTranscriptionEnabled {
+            return .dutchConversation
+        }
+        if batchTranscriptionConfiguration.mode == .parakeetUltra,
+           batchTranscriptionConfiguration.languageCode == "en",
+           liveTranscriptionPreset == .balanced,
+           isSpeakerDiarizationEnabled,
+           diarizationEngine == .offlineVbx,
+           !isDeleteAudioAfterTranscriptionEnabled {
+            return .englishInterview
+        }
+        if batchTranscriptionConfiguration.mode == .parakeetV3,
+           !isSpeakerDiarizationEnabled,
+           isDeleteAudioAfterTranscriptionEnabled {
+            return .privacyLight
+        }
+        return nil
+    }
+
+    func applyQuickProfile(_ profile: SettingsQuickProfile) {
+        let concurrency = batchTranscriptionConfiguration.parallelChunkConcurrency
+        let cohereMode = batchTranscriptionConfiguration.cohereTranscriptMode
+        let nextBatch: BatchTranscriptionConfiguration
+        let nextLivePreset: LiveTranscriptionPreset?
+        let nextDiarizationEnabled: Bool
+        let nextDiarizationEngine: DiarizationEngine
+        let nextDeleteAudio: Bool
+
+        switch profile {
+        case .dutchConversation:
+            nextBatch = BatchTranscriptionConfiguration(
+                mode: .parakeetUltra,
+                languageCode: "nl",
+                parallelChunkConcurrency: concurrency,
+                cohereTranscriptMode: cohereMode
+            )
+            nextLivePreset = isLiveEngineSelectionLocked ? nil : .dutchUnified
+            nextDiarizationEnabled = true
+            nextDiarizationEngine = .offlineVbx
+            nextDeleteAudio = false
+        case .englishInterview:
+            nextBatch = BatchTranscriptionConfiguration(
+                mode: .parakeetUltra,
+                languageCode: "en",
+                parallelChunkConcurrency: concurrency,
+                cohereTranscriptMode: cohereMode
+            )
+            nextLivePreset = isLiveEngineSelectionLocked ? nil : .balanced
+            nextDiarizationEnabled = true
+            nextDiarizationEngine = .offlineVbx
+            nextDeleteAudio = false
+        case .privacyLight:
+            nextBatch = BatchTranscriptionConfiguration(
+                mode: .parakeetV3,
+                languageCode: batchTranscriptionConfiguration.languageCode,
+                parallelChunkConcurrency: concurrency,
+                cohereTranscriptMode: cohereMode
+            )
+            nextLivePreset = nil
+            nextDiarizationEnabled = false
+            nextDiarizationEngine = diarizationEngine
+            nextDeleteAudio = true
+        }
+
+        batchTranscriptionConfiguration = nextBatch
+        if let nextLivePreset {
+            liveTranscriptionPreset = nextLivePreset
+        }
+        isSpeakerDiarizationEnabled = nextDiarizationEnabled
+        diarizationEngine = nextDiarizationEngine
+        isDeleteAudioAfterTranscriptionEnabled = nextDeleteAudio
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.dependencies.settings.setBatchTranscriptionConfiguration(nextBatch)
+                if let nextLivePreset {
+                    _ = try await self.dependencies.settings.setLiveTranscriptionPreset(nextLivePreset)
+                    await self.dependencies.recorder.setLiveTranscriptionPreset(nextLivePreset)
+                }
+                _ = try await self.dependencies.settings.setSpeakerDiarizationEnabled(nextDiarizationEnabled)
+                _ = try await self.dependencies.settings.setDiarizationEngine(nextDiarizationEngine)
+                _ = try await self.dependencies.settings.setDeleteAudioAfterTranscriptionEnabled(nextDeleteAudio)
+                await self.pushProcessingConfigurationIfIdle()
+                await self.dependencies.metrics.log(
+                    name: "settings_quick_profile_applied",
+                    attributes: ["profile": profile.rawValue]
+                )
+                await MainActor.run {
+                    self.banner = AppBanner(
+                        kind: .info,
+                        title: "Profiel actief: \(profile.label)",
+                        message: profile.summary
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    self.presentError(error, defaultTitle: "Could not apply quick profile")
+                }
+            }
+        }
+    }
+
     func setSpeakerDiarizationEnabled(_ isEnabled: Bool) {
         guard isSpeakerDiarizationEnabled != isEnabled else { return }
         isSpeakerDiarizationEnabled = isEnabled
@@ -208,7 +317,8 @@ extension AppViewModel {
         let updated = BatchTranscriptionConfiguration(
             mode: mode,
             languageCode: batchTranscriptionConfiguration.languageCode,
-            parallelChunkConcurrency: batchTranscriptionConfiguration.parallelChunkConcurrency
+            parallelChunkConcurrency: batchTranscriptionConfiguration.parallelChunkConcurrency,
+            cohereTranscriptMode: batchTranscriptionConfiguration.cohereTranscriptMode
         )
         guard updated != batchTranscriptionConfiguration else { return }
         let previous = batchTranscriptionConfiguration
@@ -224,6 +334,7 @@ extension AppViewModel {
                     attributes: ["mode": updated.mode.rawValue]
                 )
                 await MainActor.run {
+                    guard self.batchTranscriptionConfiguration == updated else { return }
                     self.banner = AppBanner(
                         kind: .info,
                         title: "Transcription mode updated",
@@ -243,7 +354,8 @@ extension AppViewModel {
         let updated = BatchTranscriptionConfiguration(
             mode: batchTranscriptionConfiguration.mode,
             languageCode: languageCode,
-            parallelChunkConcurrency: batchTranscriptionConfiguration.parallelChunkConcurrency
+            parallelChunkConcurrency: batchTranscriptionConfiguration.parallelChunkConcurrency,
+            cohereTranscriptMode: batchTranscriptionConfiguration.cohereTranscriptMode
         )
         guard updated != batchTranscriptionConfiguration else { return }
         let previous = batchTranscriptionConfiguration
@@ -268,6 +380,42 @@ extension AppViewModel {
                 await MainActor.run {
                     self.batchTranscriptionConfiguration = previous
                     self.presentError(error, defaultTitle: "Could not save ASR language")
+                }
+            }
+        }
+    }
+
+    func setCohereTranscriptMode(_ cohereMode: CohereTranscriptMode) {
+        let updated = BatchTranscriptionConfiguration(
+            mode: batchTranscriptionConfiguration.mode,
+            languageCode: batchTranscriptionConfiguration.languageCode,
+            parallelChunkConcurrency: batchTranscriptionConfiguration.parallelChunkConcurrency,
+            cohereTranscriptMode: cohereMode
+        )
+        guard updated != batchTranscriptionConfiguration else { return }
+        let previous = batchTranscriptionConfiguration
+        batchTranscriptionConfiguration = updated
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.dependencies.settings.setBatchTranscriptionConfiguration(updated)
+                await self.pushProcessingConfigurationIfIdle()
+                await self.dependencies.metrics.log(
+                    name: "cohere_transcript_mode_changed",
+                    attributes: ["mode": updated.cohereTranscriptMode.rawValue]
+                )
+                await MainActor.run {
+                    self.banner = AppBanner(
+                        kind: .info,
+                        title: "Cohere transcript style updated",
+                        message: updated.cohereTranscriptMode.summary
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    self.batchTranscriptionConfiguration = previous
+                    self.presentError(error, defaultTitle: "Could not save Cohere transcript style")
                 }
             }
         }
@@ -425,6 +573,37 @@ extension AppViewModel {
                     self.selectedRecordingSource = previousSource
                     self.isLiveTranscriptionSupported = previousSupport
                     self.presentError(error, defaultTitle: "Could not save recording option")
+                }
+            }
+        }
+    }
+
+    func setEchoCancellationEnabled(_ isEnabled: Bool) {
+        guard isEchoCancellationEnabled != isEnabled else { return }
+        let previous = isEchoCancellationEnabled
+        isEchoCancellationEnabled = isEnabled
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.dependencies.settings.setEchoCancellationEnabled(isEnabled)
+                await self.dependencies.metrics.log(
+                    name: "echo_cancellation_toggled",
+                    attributes: ["enabled": isEnabled ? "true" : "false"]
+                )
+                await MainActor.run {
+                    self.banner = AppBanner(
+                        kind: .info,
+                        title: isEnabled ? "Echo cancellation enabled (Beta)" : "Echo cancellation disabled",
+                        message: isEnabled
+                            ? "Mixed mic + system audio recordings will suppress far-end speaker echo with LocalVQE before transcription."
+                            : "Mixed recordings will use the direct mic + system audio mix."
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    self.isEchoCancellationEnabled = previous
+                    self.presentError(error, defaultTitle: "Could not save echo cancellation setting")
                 }
             }
         }

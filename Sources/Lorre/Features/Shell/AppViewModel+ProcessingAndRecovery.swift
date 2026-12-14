@@ -158,6 +158,95 @@ extension AppViewModel {
         }
     }
 
+    func reclusterSpeakers(_ sessionID: UUID, expectedSpeakers: DiarizationSpeakerCountHint) {
+        guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
+        guard session.status == .ready, session.hasRetainedAudio else {
+            banner = AppBanner(
+                kind: .error,
+                title: "Re-cluster unavailable",
+                message: "Fast speaker re-clustering requires a finished session with retained audio."
+            )
+            return
+        }
+
+        let normalizedHint = expectedSpeakers.normalized()
+        Task { [weak self, processingGate] in
+            guard let self else { return }
+            do {
+                try await processingGate.acquire()
+            } catch {
+                return
+            }
+            defer { Task { await processingGate.release() } }
+
+            await self.transcriptPersistenceQueue.waitForPendingSaves(sessionID: sessionID)
+            let directory = await self.dependencies.store.sessionDirectoryURL(for: sessionID)
+            guard let audioURL = try? SafeSessionFileResolver.fileURL(named: session.audioFileName, in: directory),
+                  let currentTranscript = try? await self.dependencies.store.loadTranscript(sessionId: sessionID) else {
+                self.banner = AppBanner(
+                    kind: .error,
+                    title: "Re-cluster unavailable",
+                    message: "Could not locate audio or transcript for this session."
+                )
+                return
+            }
+
+            let canFast = await self.dependencies.diarization.canFastRecluster(audioURL: audioURL)
+            guard canFast else {
+                self.banner = AppBanner(
+                    kind: .info,
+                    title: "Cached speaker features unavailable",
+                    message: "Run Re-transcribe with Offline VBx once to generate cached speaker features for instant re-clustering."
+                )
+                return
+            }
+
+            do {
+                _ = try TranscriptHistory.archiveCurrentTranscript(in: directory)
+                await self.dependencies.diarization.setKnownSpeakers(self.knownSpeakers)
+                let rawDiarization = try await self.dependencies.diarization.recluster(
+                    audioURL: audioURL,
+                    expectedSpeakers: normalizedHint,
+                    onProgress: nil
+                )
+                let adjusted = rawDiarization?.applyingSpeakerCountHint(normalizedHint)
+                guard let adjusted, !adjusted.spans.isEmpty else {
+                    self.banner = AppBanner(
+                        kind: .info,
+                        title: "No speaker changes",
+                        message: "Re-clustering did not find any speaker spans to apply."
+                    )
+                    return
+                }
+
+                let updatedTranscript = TranscriptAssembler.reapplyingSpeakers(
+                    to: currentTranscript,
+                    diarization: adjusted
+                )
+                try await self.dependencies.store.saveTranscript(updatedTranscript)
+                await self.dependencies.metrics.log(
+                    name: "speakers_reclustered",
+                    sessionId: sessionID,
+                    attributes: [
+                        "hint": normalizedHint.detailLabel,
+                        "speaker_count": String(updatedTranscript.speakers.count)
+                    ]
+                )
+                if self.selectedSessionID == sessionID {
+                    self.activeTranscript = updatedTranscript
+                }
+                self.refreshTranscriptSearch()
+                self.banner = AppBanner(
+                    kind: .info,
+                    title: "Speakers updated (\(normalizedHint.detailLabel))",
+                    message: "Re-clustered into \(updatedTranscript.speakers.count) speaker\(updatedTranscript.speakers.count == 1 ? "" : "s") without re-transcribing."
+                )
+            } catch {
+                self.presentError(error, defaultTitle: "Could not re-cluster speakers")
+            }
+        }
+    }
+
     func processingSummary(for session: SessionManifest) -> ProcessingSummary {
         processingProgressSnapshots[session.id] ?? session.processing
     }
@@ -200,12 +289,14 @@ extension AppViewModel {
                 // and stay fixed until the job finishes.
                 await self.pushProcessingConfigurationToServices()
                 let deleteAudioAfterTranscription = self.isDeleteAudioAfterTranscriptionEnabled
+                let enableEchoCancellation = self.isEchoCancellationEnabled
                 let transcript = try await self.dependencies.processingCoordinator.process(
                     sessionId: sessionID,
                     enableDiarization: self.isSpeakerDiarizationEnabled,
                     diarizationExpectedSpeakers: self.diarizationExpectedSpeakerCountHint,
                     exportDiarizationDebugArtifact: self.isDiarizationDebugExportEnabled,
                     deleteAudioAfterTranscription: deleteAudioAfterTranscription,
+                    enableEchoCancellation: enableEchoCancellation,
                     onProgress: { [weak self] update in
                         guard let self else { return }
                         await MainActor.run {
@@ -424,6 +515,7 @@ extension AppViewModel {
                 self.liveTranscriptionPreset = restoredLivePreset
                 self.isLiveTranscriptionEnabled = restoredLiveEnabled
                 self.isDeleteAudioAfterTranscriptionEnabled = settings.isDeleteAudioAfterTranscriptionEnabled
+                self.isEchoCancellationEnabled = settings.isEchoCancellationEnabled
                 self.isTranscriptConfidenceVisible = settings.isTranscriptConfidenceVisible
                 self.automaticMarkdownExportConfiguration = restoredAutomaticMarkdownExport
                 self.automaticMarkdownExportFileNameTemplate = restoredAutomaticMarkdownExport.fileNameTemplate

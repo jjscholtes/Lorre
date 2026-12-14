@@ -42,29 +42,70 @@ enum BatchTranscriptionMode: String, Codable, CaseIterable, Equatable, Sendable 
     }
 }
 
+enum CohereTranscriptMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case verbatim
+    case clean
+
+    var label: String {
+        switch self {
+        case .verbatim:
+            return "Verbatim"
+        case .clean:
+            return "Clean"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .verbatim:
+            return "Keeps spoken fillers, false starts, and repetitions."
+        case .clean:
+            return "Drops fillers and repetitions for a cleaner readable draft."
+        }
+    }
+}
+
 struct BatchTranscriptionConfiguration: Codable, Equatable, Sendable {
     static let supportedLanguageCodes = ["en", "fr", "de", "es", "it", "pt", "nl", "pl"]
 
     var mode: BatchTranscriptionMode
     var languageCode: String
     var parallelChunkConcurrency: Int
+    var cohereTranscriptMode: CohereTranscriptMode
 
     init(
         mode: BatchTranscriptionMode = .parakeetV3,
         languageCode: String = "en",
-        parallelChunkConcurrency: Int = 4
+        parallelChunkConcurrency: Int = 4,
+        cohereTranscriptMode: CohereTranscriptMode = .verbatim
     ) {
         let normalizedLanguageCode = Self.normalizedLanguageCode(languageCode)
         self.mode = Self.normalizedMode(mode, languageCode: normalizedLanguageCode)
         self.languageCode = normalizedLanguageCode
         self.parallelChunkConcurrency = Self.normalizedConcurrency(parallelChunkConcurrency)
+        self.cohereTranscriptMode = cohereTranscriptMode
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let mode = try container.decodeIfPresent(BatchTranscriptionMode.self, forKey: .mode) ?? .parakeetV3
+        let languageCode = try container.decodeIfPresent(String.self, forKey: .languageCode) ?? "en"
+        let parallelChunkConcurrency = try container.decodeIfPresent(Int.self, forKey: .parallelChunkConcurrency) ?? 4
+        let cohereTranscriptMode = try container.decodeIfPresent(CohereTranscriptMode.self, forKey: .cohereTranscriptMode) ?? .verbatim
+        self.init(
+            mode: mode,
+            languageCode: languageCode,
+            parallelChunkConcurrency: parallelChunkConcurrency,
+            cohereTranscriptMode: cohereTranscriptMode
+        )
     }
 
     var normalized: BatchTranscriptionConfiguration {
         BatchTranscriptionConfiguration(
             mode: mode,
             languageCode: languageCode,
-            parallelChunkConcurrency: parallelChunkConcurrency
+            parallelChunkConcurrency: parallelChunkConcurrency,
+            cohereTranscriptMode: cohereTranscriptMode
         )
     }
 
@@ -230,6 +271,47 @@ struct AutomaticMarkdownExportConfiguration: Codable, Equatable, Sendable {
     }
 }
 
+enum SettingsQuickProfile: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case dutchConversation
+    case englishInterview
+    case privacyLight
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .dutchConversation:
+            return "Nederlands gesprek"
+        case .englishInterview:
+            return "Engels interview"
+        case .privacyLight:
+            return "Privacy / licht"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .dutchConversation:
+            return "Parakeet Ultra (NL), Nederlandse live preview & Offline VBx sprekers."
+        case .englishInterview:
+            return "Parakeet Ultra (EN), balanced live preview & Offline VBx sprekers."
+        case .privacyLight:
+            return "Parakeet v3 zonder sprekers; bronaudio wordt na transcriptie verwijderd."
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .dutchConversation:
+            return "bubble.left.and.bubble.right"
+        case .englishInterview:
+            return "person.2.wave.2"
+        case .privacyLight:
+            return "lock.shield"
+        }
+    }
+}
+
 struct AppSettings: Codable, Equatable, Sendable {
     static let currentSchemaVersion = 8
 
@@ -244,6 +326,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var isDiarizationDebugExportEnabled: Bool
     var isLiveTranscriptionEnabled: Bool
     var isDeleteAudioAfterTranscriptionEnabled: Bool
+    var isEchoCancellationEnabled: Bool
     var isTranscriptConfidenceVisible: Bool
     var vocabularyBoosting: VocabularyBoostingConfiguration
     var batchTranscription: BatchTranscriptionConfiguration
@@ -267,6 +350,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         isDiarizationDebugExportEnabled: Bool = false,
         isLiveTranscriptionEnabled: Bool = true,
         isDeleteAudioAfterTranscriptionEnabled: Bool = false,
+        isEchoCancellationEnabled: Bool = false,
         isTranscriptConfidenceVisible: Bool = false,
         vocabularyBoosting: VocabularyBoostingConfiguration = .init(),
         batchTranscription: BatchTranscriptionConfiguration = .init(),
@@ -289,6 +373,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         self.isDiarizationDebugExportEnabled = isDiarizationDebugExportEnabled
         self.isLiveTranscriptionEnabled = isLiveTranscriptionEnabled
         self.isDeleteAudioAfterTranscriptionEnabled = isDeleteAudioAfterTranscriptionEnabled
+        self.isEchoCancellationEnabled = isEchoCancellationEnabled
         self.isTranscriptConfidenceVisible = isTranscriptConfidenceVisible
         self.vocabularyBoosting = vocabularyBoosting
         self.batchTranscription = batchTranscription.normalized
@@ -313,6 +398,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         case isDiarizationDebugExportEnabled
         case isLiveTranscriptionEnabled
         case isDeleteAudioAfterTranscriptionEnabled
+        case isEchoCancellationEnabled
         case isTranscriptConfidenceVisible
         case vocabularyBoosting
         case batchTranscription
@@ -343,6 +429,7 @@ struct AppSettings: Codable, Equatable, Sendable {
             ? true
             : (decodedLiveTranscriptionEnabled ?? true)
         self.isDeleteAudioAfterTranscriptionEnabled = try container.decodeIfPresent(Bool.self, forKey: .isDeleteAudioAfterTranscriptionEnabled) ?? false
+        self.isEchoCancellationEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEchoCancellationEnabled) ?? false
         self.isTranscriptConfidenceVisible = try container.decodeIfPresent(Bool.self, forKey: .isTranscriptConfidenceVisible) ?? false
         self.vocabularyBoosting = try container.decodeIfPresent(VocabularyBoostingConfiguration.self, forKey: .vocabularyBoosting) ?? .init()
         self.batchTranscription = (
@@ -388,6 +475,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         try container.encode(isDiarizationDebugExportEnabled, forKey: .isDiarizationDebugExportEnabled)
         try container.encode(isLiveTranscriptionEnabled, forKey: .isLiveTranscriptionEnabled)
         try container.encode(isDeleteAudioAfterTranscriptionEnabled, forKey: .isDeleteAudioAfterTranscriptionEnabled)
+        try container.encode(isEchoCancellationEnabled, forKey: .isEchoCancellationEnabled)
         try container.encode(isTranscriptConfidenceVisible, forKey: .isTranscriptConfidenceVisible)
         try container.encode(vocabularyBoosting, forKey: .vocabularyBoosting)
         try container.encode(batchTranscription.normalized, forKey: .batchTranscription)

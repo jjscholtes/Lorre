@@ -342,6 +342,7 @@ actor FluidAudioTranscriptionService: TranscriptionService {
                 audio: samples,
                 models: models,
                 language: language,
+                transcriptMode: Self.cohereTranscriptMode(for: configuration.cohereTranscriptMode),
                 skipSilentWindows: true
             )
             let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -426,6 +427,13 @@ actor FluidAudioTranscriptionService: TranscriptionService {
         case "nl": return .dutch
         case "pl": return .polish
         default: return nil
+        }
+    }
+
+    static func cohereTranscriptMode(for mode: CohereTranscriptMode) -> CohereAsrConfig.TranscriptMode {
+        switch mode {
+        case .verbatim: return .verbatim
+        case .clean: return .clean
         }
     }
 

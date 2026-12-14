@@ -132,6 +132,70 @@ extension DiarizationResult {
 }
 
 enum TranscriptAssembler {
+    /// Re-applies speaker labels from a new diarization pass onto an existing transcript while
+    /// preserving segment text, manual text edits, timestamps, confidence, and alternative drafts.
+    static func reapplyingSpeakers(
+        to transcript: TranscriptDocument,
+        diarization: DiarizationResult?
+    ) -> TranscriptDocument {
+        guard let diarization, !diarization.spans.isEmpty else {
+            return transcript
+        }
+
+        let spans = diarization.spans.sorted { lhs, rhs in
+            if lhs.startMs != rhs.startMs { return lhs.startMs < rhs.startMs }
+            return lhs.endMs < rhs.endMs
+        }
+        let providedProfilesByID = Dictionary(
+            uniqueKeysWithValues: diarization.speakerProfiles.map { ($0.id, $0) }
+        )
+
+        var seenSpeakerIDs: [String] = []
+        let updatedSegments = transcript.segments.map { segment -> TranscriptSegment in
+            let bestSpan = bestOverlappingSpan(
+                startMs: segment.startMs,
+                endMs: segment.endMs,
+                in: spans
+            )
+            let speakerID = bestSpan?.speakerId ?? segment.speakerId
+            let sourceSpeakerID = bestSpan?.sourceSpeakerId ?? bestSpan?.speakerId ?? segment.sourceSpeakerId
+            if let speakerID, !seenSpeakerIDs.contains(speakerID) {
+                seenSpeakerIDs.append(speakerID)
+            }
+            var updated = segment
+            updated.speakerId = speakerID
+            updated.sourceSpeakerId = sourceSpeakerID
+            return updated
+        }
+
+        let speakers = seenSpeakerIDs.map { id in
+            providedProfilesByID[id] ?? SpeakerProfile.defaultProfile(id: id)
+        }
+
+        var updated = transcript
+        updated.speakers = speakers
+        updated.segments = updatedSegments
+        updated.updatedAt = Date()
+        return updated
+    }
+
+    private static func bestOverlappingSpan(
+        startMs: Int,
+        endMs: Int,
+        in spans: [DiarizationSpan]
+    ) -> DiarizationSpan? {
+        var bestSpan: DiarizationSpan?
+        var bestOverlap = 0
+        for span in spans {
+            if span.startMs >= endMs { break }
+            let overlap = min(endMs, span.endMs) - max(startMs, span.startMs)
+            if overlap > bestOverlap {
+                bestOverlap = overlap
+                bestSpan = span
+            }
+        }
+        return bestOverlap > 0 ? bestSpan : nil
+    }
     private struct SpeakerAssignment {
         let speakerId: String
         let sourceSpeakerId: String?

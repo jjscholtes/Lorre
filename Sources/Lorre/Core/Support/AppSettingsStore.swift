@@ -105,6 +105,15 @@ actor AppSettingsStore {
     }
 
     @discardableResult
+    func setEchoCancellationEnabled(_ isEnabled: Bool) async throws -> AppSettings {
+        var settings = try loadFromDisk()
+        settings.isEchoCancellationEnabled = isEnabled
+        settings.updatedAt = Date()
+        try save(settings)
+        return settings
+    }
+
+    @discardableResult
     func setTranscriptConfidenceVisible(_ isVisible: Bool) async throws -> AppSettings {
         var settings = try loadFromDisk()
         settings.isTranscriptConfidenceVisible = isVisible
